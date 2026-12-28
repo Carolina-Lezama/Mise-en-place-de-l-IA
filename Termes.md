@@ -105,35 +105,81 @@ La nuance cruciale pour un VLM / OCR moderne : dans le schéma ViT originel ci-d
 
 Et il génère de façon autorégressive le contenu exact en préservant la structure (titres #, tableaux HTML/Markdown, formules en LaTeX, ordre de lecture naturel).
 
-# 3. Tes deux modèles cibles : GLM-OCR et la famille Qwen (« Qwen3.8 »)
+# Tes deux modèles cibles : GLM-OCR et la famille Qwen (« Qwen3.8 »)
 Dans une architecture d'intelligence documentaire moderne, on ne demande pas nécessairement à un seul modèle géant de tout faire. On combine souvent un spécialiste visuel compact et un modèle généraliste puissant.
 
+# La « mise en place de l'IA » : théorie de l'infrastructure et du déploiement
 
+Faire tourner un modèle dans un notebook Jupyter sur trois images est très différent de mettre en place un système d'IA fiable, reproductible et rapide.
 
+## Les deux phases de l'inférence (Prefill vs Decode)
+- Le Prefill (pré-remplissage) : le modèle traite en parallèle l'intégralité de l'entrée (tous les tokens visuels de la page + ton instruction). Cette étape est limitée par la puissance de calcul (compute-bound). C'est ici que le modèle remplit une mémoire temporaire appelée KV Cache (il stocke les clés K et valeurs V déjà calculées pour ne pas tout recalculer à chaque mot généré).
 
+- Le Decode (génération) : le modèle produit la réponse un token à la fois. À chaque nouveau token, il doit relire tous les poids du modèle depuis la VRAM. Cette étape est limitée par la bande passante mémoire (memory-bandwidth bound). Plus un modèle a de paramètres, plus la lecture de ses poids à chaque token ralentit la génération.
 
+![alt text](image-2.png)
 
+# La quantification (Quantization)
 
+La quantification consiste à compresser des poids stockés en nombres décimaux (16 ou 32 bits) vers des entiers sur 8 ou 4 bits (méthode PTQ, Post-Training Quantization, sans réentraîner tout le modèle).
 
+Attention critique en OCR : la quantification agressive (4 bits) préserve souvent bien la fluidité linguistique d'un chat, mais peut parfois dégrader la précision fine sur des chiffres serrés, des exposants mathématiques ou des petits caractères.
 
+# Moteurs d'inférence (Serving) et architecture logicielle
 
+En mise en place professionnelle, on distingue deux couches logicielles :
 
+1. Prototypage expérimental : charger directement le modèle en Python avec PyTorch et la bibliothèque Hugging Face transformers. C'est idéal pour inspecter les tenseurs, tester des hyperparamètres et comprendre le code en profondeur, mais peu efficace dès qu'il faut traiter des centaines de pages en parallèle
 
+2. Moteur d'inférence dédié (Serving Engine) : des serveurs spécialisés comme vLLM (célèbre pour son algorithme PagedAttention, qui gère la mémoire du KV Cache comme un système d'exploitation gère la RAM, et le continuous batching), SGLang, ou des outils locaux plus simples comme Ollama. Ils exposent généralement une API REST HTTP compatible avec le format OpenAI (/v1/chat/completions), ce qui découple totalement le modèle de ton application : ton code client (Python, script batch ou interface web) ne fait qu'envoyer une requête HTTP JSON.
 
+En combinant cela avec Docker (et le NVIDIA Container Toolkit sous Linux/WSL2 pour donner au conteneur l'accès au GPU hôte), tu obtiens un déploiement reproductible : les versions de Python, PyTorch, CUDA et des bibliothèques restent verrouillées entre ton ordinateur de développement et le serveur de laboratoire.
 
+# Feuille de route : comment implémenter le projet à partir de zéro
 
+1. Vérifier les spécifications et l'infrastructure matérielle
+2. Construire un environnement reproductible (PyTorch et Docker)
+    21. Documente toutes les dépendances dès le départ dans un fichier requirements.txt ou pyproject.toml.
+3. Constituer un mini-jeu de données de test représentatif: Avant de coder le pipeline final, rassemble 15 à 30 pages variées représentant ton cas d'usage réel : texte simple, document multi-colonnes, tableau complexe, formules, scan bruité, texte en français/anglais. Rédige manuellement la sortie attendue (Ground Truth en Markdown ou JSON) pour quelques pages clés afin de pouvoir mesurer objectivement la qualité.
+4. Réaliser un test unitaire isolé pour chaque modèle: Déploie et teste d'abord GLM-OCR seul : convertis une page PDF en image haute résolution (par exemple via pdf2image ou PyMuPDF), soumets-la au modèle, et observe la sortie brute, le temps par page et le pic de VRAM. Fais ensuite exactement le même test isolé pour Qwen (en entrée texte si LLM pur, ou image + texte si VLM). Consigne les différences dans un carnet de suivi ou un tableau de logs.
+5. Orchestrer le pipeline de mise en place en API modulaire: Passe d'un script monolithique à une architecture modulaire : un service d'inférence (ex. vLLM ou serveur compatible API OpenAI conteneurisé avec Docker) qui garde les modèles chargés en VRAM, et un orchestrateur Python qui gère : l'ingestion PDF → image, l'appel à GLM-OCR, le passage du texte structuré à Qwen avec une consigne stricte et un schéma de validation (ex. Pydantic pour garantir un JSON valide), la gestion des erreurs/reprises et la journalisation des résultats dans une base de données (PostgreSQL ou fichiers structurés).
+6. Évaluer, comparer et optimiser (quantification et batching): Exécute ton mini-benchmark sur plusieurs configurations : précision native (BF16/FP16) vs quantifiée (INT8/INT4), traitement page par page vs traitement par lots (batching), GLM-OCR seul vs GLM-OCR + Qwen. Mesure à la fois la qualité documentaire et la performance système pour justifier techniquement tes choix d'architecture.
 
+# Aperçu conceptuel de l'orchestration
+0. Document PDF / Image
+1. [Prétraitement]  ──► Conversion PDF -> Images (DPI adapté, ex. 200-300 DPI)
+2. [Service GLM-OCR] ──► Inférence multimodale (via API ou PyTorch)
+3. [Validation intermédiaire] ──► Contrôle de complétude & découpage (chunking)
+4. [Service Qwen]    ──► Post-traitement sémantique, extraction JSON stricte,
+5. [Validation de schéma (Pydantic) & Stockage] ──► Base SQL / JSON / Logs de métriques
 
+# Comment évaluer scientifiquement ton système
+dire « la sortie a l'air bien » ne suffit jamais : il faut des métriques quantitatives couvrant deux axes distincts.
 
+## Axe 1 : Qualité d'extraction et de raisonnement
+- CER (Character Error Rate) : Idéal pour mesurer la précision pure d'un OCR; Un CER proche de 0 indique une transcription presque parfaite (et permet de repérer rapidement si les accents français é, è, ê, ç posent problème).
+- WER (Word Error Rate) : identique au CER, mais calculé au niveau des mots entiers. Très sensible aux fusions/coupures de mots dues à la mise en page.
+- Fidélité structurelle (tableaux) : pour un tableau, le CER ne reflète pas si une cellule a glissé dans la mauvaise colonne. On utilise des métriques d'arborescence comme le TEDS (Tree Edit Distance-based Similarity), qui compare la structure HTML du tableau extrait à la vérité terrain.
+- Exactitude d'extraction structurée (JSON) : si Qwen extrait des champs métier (date, titre, auteur, montant), mesure la précision, le rappel et le score F1 par champ, ainsi que le taux de validité JSON (pourcentage de sorties respectant strictement le schéma attendu sans erreur de syntaxe).
 
+## Axe 2 : Performance de la mise en place (système)
+- TTFT (Time To First Token) : latence perçue avant l'arrivée du premier caractère (reflète surtout le coût du Prefill et de l'encodage d'image).
+- Débit (Throughput) : mesuré en tokens par seconde et surtout en pages par minute (plus parlant métier).
+- Empreinte VRAM maximale : pic mémoire atteint sous charge concurrente pour garantir que le serveur ne plante jamais.
 
+# OCR multimodale et modèles Vision-Langage (VLM)
+Le mot multimodal signifie simplement que le modèle traite plusieurs types de données à la fois (modalités), ici l'image (les pixels) et le texte (le langage et la structure). Une OCR multimodale comprend à la fois ce qui est dessiné (colonnes, bordures, exposants, en-têtes, symboles) et ce que ça veut dire (sens des mots, logique d'un tableau).
 
+On l'utilise dès que le document n'est pas un simple texte droit sur fond blanc
 
+# Qu'est-ce qu'un modèle Vision-Langage (VLM) et quelle est la différence avec un modèle « normal » ?
+- Un LLM classique ne comprend que du texte (si tu lui donnes une image brute, il ne la « voit » pas). Un modèle de vision classique (comme un CNN) ne comprend que des images et répond par une étiquette fixe (chien, voiture, facture), sans savoir rédiger une phrase ni raisonner en langage naturel.
 
+- VLM (Vision-Language Model) : il réunit les deux mondes dans un même modèle. Tu lui montres une image et tu lui poses une question en texte (ex. « Quels sont les articles dont le prix dépasse 50 $ sur cette facture ? »), et il te répond en texte en s'appuyant sur ce qu'il voit.
 
+En résumé : toute OCR multimodale est un type particulier de VLM, mais spécialisé et entraîné avant tout pour transcrire fidèlement la structure d'une page, plutôt que pour discuter librement d'une photo de vacances.
 
 
-## Qwen3.8
 
 
 
@@ -188,30 +234,15 @@ Dans une architecture d'intelligence documentaire moderne, on ne demande pas né
 
 
 
-douts:
-cest quoi une ocr multimodale et exactement quand on en utiline une, donne moi des example dans la vie reel
-cest quoi un modele multimodaux vision languages et quelle est la difference entre lui et un modele normal
 
-jai pas bien compris qu'es ce que cest le tenseur et la retropropagation, et sois claire avec ce point cle, pourque coupe le calcul des gradients ca ne ruine pas le modele? et comment on fait ca et figer les poids
 
-jai pa bien compris  La formule d'attention à produit scalaire mis à l'échelle pourquoi on lutilise et explique moi chaque terme dans la formule
 
-cest quoi softmax et le facteur dk, donne moi une example reel pour exprimer comment ca fonctionne
 
-cest quoi encodeur-décodeur du Transformer
 
-explique limage ajoute et explieque le diagramme de flux de données
 
-explique moi ce point la: À noter que la majorité des LLM modernes (comme la famille Qwen) sont dits Decoder-only : ils conservent uniquement la partie droite (avec attention masquée) pour traiter le prompt et générer la réponse dans un seul flux continu.
 
-cest quoi le le Vision Transformer
 
-tu veux dire quoi avec répété L fois? cest une cantite incertaine? o defini mais ca depends
 
-explique bien:
-La nuance cruciale pour un VLM / OCR moderne : dans le schéma ViT originel ci-dessus, la sortie passe dans une MLP Head pour classifier l'image entière (Bird, Ball, Car...). Dans un modèle OCR multimodal ou VLM, on retire cette tête de classification et on la remplace par un projecteur multimodal (un petit réseau de couches linéaires/MLP ou un Q-Former). Son rôle est d'aligner le « langage géométrique » des tokens visuels dans l'espace vectoriel compris par le décodeur LLM. Le LLM reçoit alors une séquence mixte :
 
-$$[\text{tokens visuels de la page}] + [\text{instruction : « Convertis cette page en Markdown »}]$$
 
 
-me quede en Comparaison synthétique des approches

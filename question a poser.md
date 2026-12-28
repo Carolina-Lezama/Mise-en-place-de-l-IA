@@ -1,0 +1,5 @@
+- Identifiants exacts des modèles : « Quelle est la référence exacte sur Hugging Face pour GLM-OCR et pour "Qwen3.8" (s'agit-il de Qwen3-8B, d'une variante Qwen3-VL ou d'une autre version) ? »
+- Type de documents et langues : « Traiterons-nous surtout des PDF scientifiques avec formules, des documents administratifs/tableaux, des scans manuscrits, en français, anglais ou bilingue ? »
+- Infrastructure cible : « Sur quel matériel allons-nous déployer (serveur GPU de l'ÉTS, cluster de calcul, cloud, ou machine locale) et quelle est la VRAM disponible ? »
+- Objectif final de la mise en place : « Le livrable attendu est-il une API REST Dockerisée, un prototype comparatif (benchmark), ou une chaîne complète alimentant un RAG / une base de données ? »
+- Contraintes de confidentialité : « Les documents peuvent-ils transiter par des API externes ou tout doit-il tourner strictement en local (on-premise) ? »
